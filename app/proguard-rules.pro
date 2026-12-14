@@ -1,0 +1,3 @@
+-keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod
+-keep class com.photobooth.client.data.api.dto.** { *; }
+-keepclassmembers class * implements kotlinx.serialization.KSerializer { *; }

@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">Photobooth</string>
+    <string name="backup_notification_channel_name">Camera Roll Backup</string>
+    <string name="backup_notification_channel_desc">Shows progress while uploading original-resolution photos to Photobooth.</string>
+</resources>
