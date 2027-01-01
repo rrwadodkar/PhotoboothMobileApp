@@ -306,6 +306,7 @@ fun PhotoboothNavGraph(
                         AlbumDetailScreen(
                             albumId = albumId,
                             viewModel = vm,
+                            okHttpClient = okHttpClient,
                             onBack = { navController.popBackStack() },
                             onPhotoClick = { idx ->
                                 navController.navigate(Routes.photoViewer(idx))
@@ -467,6 +468,7 @@ fun PhotoboothNavGraph(
                         val vm: LibraryToolsViewModel = hiltViewModel()
                         TripsScreen(
                             viewModel = vm,
+                            okHttpClient = okHttpClient,
                             onBack = { navController.popBackStack() },
                             onOpenAlbum = { albumId ->
                                 navController.navigate(Routes.albumDetail(albumId))

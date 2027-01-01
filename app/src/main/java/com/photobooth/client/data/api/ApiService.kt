@@ -3,6 +3,7 @@ package com.photobooth.client.data.api
 import com.photobooth.client.data.api.dto.*
 import okhttp3.MultipartBody
 import okhttp3.RequestBody
+import okhttp3.ResponseBody
 import retrofit2.Response
 import retrofit2.http.*
 
@@ -316,11 +317,18 @@ interface ApiService {
     @GET("api/v1/memories/suggestions")
     suspend fun listMemorySuggestions(): List<MemorySuggestionDto>
 
+    @POST("api/v1/memories/preview")
+    suspend fun previewMemory(@Body request: PreviewMemoryRequest): MemoryPreviewResponse
+
     @POST("api/v1/memories")
     suspend fun createMemory(@Body request: CreateMemoryRequest): MemoryVideoDto
 
     @POST("api/v1/memories/auto")
     suspend fun autoGenerateMemories(): List<MemoryVideoDto>
+
+    @Streaming
+    @GET("api/v1/memories/{id}/video")
+    suspend fun downloadMemoryVideo(@Path("id") memoryId: String): Response<ResponseBody>
 
     @DELETE("api/v1/memories/{id}")
     suspend fun deleteMemory(@Path("id") memoryId: String): Response<Unit>

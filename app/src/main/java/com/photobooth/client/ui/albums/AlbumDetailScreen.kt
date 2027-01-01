@@ -14,6 +14,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AddAPhoto
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.MovieCreation
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.*
@@ -29,19 +30,27 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.photobooth.client.ui.common.EmptyStateView
 import com.photobooth.client.ui.common.OnResumeEffect
 import com.photobooth.client.ui.common.StaggeredPhotoTile
+import com.photobooth.client.ui.memories.ReelFeatureController
+import com.photobooth.client.ui.memories.ReelOverlayHost
+import com.photobooth.client.ui.memories.ReelsHorizontalStrip
+import com.photobooth.client.ui.memories.rememberSaveReelWithPermission
+import okhttp3.OkHttpClient
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AlbumDetailScreen(
     albumId: String,
     viewModel: AlbumsViewModel,
+    okHttpClient: OkHttpClient,
     onBack: () -> Unit,
     onPhotoClick: (Int) -> Unit
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val reelState by viewModel.reelState.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
     val clipboard = LocalClipboardManager.current
+    val requestSaveReel = rememberSaveReelWithPermission(viewModel.reelController)
 
     val picker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 25)
@@ -88,6 +97,9 @@ fun AlbumDetailScreen(
                     }
                 },
                 actions = {
+                    IconButton(onClick = { viewModel.openCreateAlbumReel(albumId) }) {
+                        Icon(Icons.Filled.MovieCreation, contentDescription = "Create reel")
+                    }
                     IconButton(onClick = { viewModel.loadAlbumDetail(albumId) }) {
                         Icon(Icons.Filled.Refresh, contentDescription = "Refresh album")
                     }
@@ -161,6 +173,24 @@ fun AlbumDetailScreen(
                 }
             }
 
+            val albumReels = remember(reelState.reels, albumId) {
+                ReelFeatureController.filterReelsForSource(reelState.reels, "album", albumId)
+            }
+            if (albumReels.isNotEmpty() || state.albumPhotos.isNotEmpty()) {
+                ReelsHorizontalStrip(
+                    headerTitle = "Album Reels",
+                    reels = albumReels,
+                    mediaUrlBuilder = viewModel.mediaUrlBuilder,
+                    savingReelId = reelState.isSavingReelId,
+                    sharingReelId = reelState.isSharingReelId,
+                    onCreateReel = { viewModel.openCreateAlbumReel(albumId) },
+                    onPlayReel = { viewModel.reelController.openPlayer(it) },
+                    onSaveReel = requestSaveReel,
+                    onShareReel = { viewModel.reelController.shareReel(it) },
+                    onDeleteReel = { viewModel.reelController.deleteReel(it.id) }
+                )
+            }
+
             Box(modifier = Modifier.fillMaxSize()) {
                 when {
                     state.isLoading && state.albumPhotos.isEmpty() -> {
@@ -211,4 +241,9 @@ fun AlbumDetailScreen(
             }
         }
     }
+
+    ReelOverlayHost(
+        reelController = viewModel.reelController,
+        okHttpClient = okHttpClient
+    )
 }

@@ -9,9 +9,12 @@ import com.photobooth.client.data.api.dto.AlbumDto
 import com.photobooth.client.data.api.dto.PhotoDto
 import com.photobooth.client.data.repository.AlbumRepository
 import com.photobooth.client.data.repository.ApiErrorParser
+import com.photobooth.client.data.repository.MemorySettingsRepository
 import com.photobooth.client.data.repository.PhotoRepository
 import com.photobooth.client.data.repository.UploadOutcome
 import com.photobooth.client.ui.common.PhotoSessionHolder
+import com.photobooth.client.ui.memories.ReelFeatureController
+import com.photobooth.client.ui.memories.ReelFeatureUiState
 import com.photobooth.client.worker.AlbumDownloadWorker
 import com.photobooth.client.worker.BackupScheduler
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -53,6 +56,7 @@ data class AlbumsUiState(
 class AlbumsViewModel @Inject constructor(
     private val albumRepository: AlbumRepository,
     private val photoRepository: PhotoRepository,
+    private val memoryRepository: MemorySettingsRepository,
     private val photoSessionHolder: PhotoSessionHolder,
     private val backupScheduler: BackupScheduler,
     val mediaUrlBuilder: MediaUrlBuilder,
@@ -61,6 +65,16 @@ class AlbumsViewModel @Inject constructor(
 
     private val _uiState = MutableStateFlow(AlbumsUiState())
     val uiState: StateFlow<AlbumsUiState> = _uiState.asStateFlow()
+
+    val reelController = ReelFeatureController(
+        scope = viewModelScope,
+        memoryRepository = memoryRepository,
+        photoRepository = photoRepository,
+        mediaUrlBuilder = mediaUrlBuilder,
+        errorParser = errorParser,
+        onMessage = { msg -> _uiState.update { it.copy(snackbarMessage = msg) } }
+    )
+    val reelState: StateFlow<ReelFeatureUiState> = reelController.state
 
     private var downloadObserverJob: Job? = null
     private var albumPreviewsJob: Job? = null
@@ -124,6 +138,7 @@ class AlbumsViewModel @Inject constructor(
             return
         }
         observeAlbumDownload(albumId)
+        reelController.loadReels()
         albumDetailJob?.cancel()
         albumDetailJob = viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, errorMessage = null) }
@@ -325,6 +340,18 @@ class AlbumsViewModel @Inject constructor(
         val current = _uiState.value.albumPhotos
         photoSessionHolder.setPhotos(current)
         return current.indexOfFirst { it.id == photoId }.coerceAtLeast(0)
+    }
+
+    fun openCreateAlbumReel(albumId: String) {
+        val state = _uiState.value
+        val title = state.selectedAlbum?.title ?: "Album"
+        reelController.openCreateReelSheet(
+            sourceType = "album",
+            sourceId = albumId,
+            sourceTitle = title,
+            initialPhotos = state.albumPhotos,
+            albumIdForPicker = albumId
+        )
     }
 
     fun consumeSharedUrl() {

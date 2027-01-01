@@ -1,5 +1,7 @@
 package com.photobooth.client.data.api.dto
 
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
@@ -35,6 +37,7 @@ data class MemorySuggestionDto(
     @SerialName("default_theme") val defaultTheme: String = "warm"
 )
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class CreateMemoryRequest(
     val title: String = "",
@@ -44,7 +47,45 @@ data class CreateMemoryRequest(
     @SerialName("source_type") val sourceType: String = "",
     @SerialName("source_id") val sourceId: String = "",
     @SerialName("photo_ids") val photoIds: List<String> = emptyList(),
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("selection_mode") val selectionMode: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("max_photos") val maxPhotos: Int? = null,
     @SerialName("seconds_per_photo") val secondsPerPhoto: Double = 2.8
+)
+
+@OptIn(ExperimentalSerializationApi::class)
+@Serializable
+data class PreviewMemoryRequest(
+    @SerialName("source_type") val sourceType: String,
+    @SerialName("source_id") val sourceId: String,
+    @SerialName("selection_mode") val selectionMode: String = "best",
+    @SerialName("max_photos") val maxPhotos: Int = 18,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val prompt: String? = null,
+    val theme: String = "warm"
+)
+
+@Serializable
+data class MemoryPhotoPreviewDto(
+    val id: String,
+    val reason: String = "",
+    val score: Int = 0,
+    @SerialName("is_favorite") val isFavorite: Boolean = false,
+    val place: String = "",
+    @SerialName("taken_at") val takenAt: String = "",
+    @SerialName("is_video") val isVideo: Boolean = false
+)
+
+@Serializable
+data class MemoryPreviewResponse(
+    val title: String = "",
+    val subtitle: String = "",
+    val theme: String = "warm",
+    @SerialName("selection_mode") val selectionMode: String = "best",
+    @SerialName("total_candidates") val totalCandidates: Int = 0,
+    @SerialName("selected_count") val selectedCount: Int = 0,
+    val photos: List<MemoryPhotoPreviewDto> = emptyList()
 )
 
 @Serializable

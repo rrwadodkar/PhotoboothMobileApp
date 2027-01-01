@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -11,6 +12,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Luggage
+import androidx.compose.material.icons.filled.MovieCreation
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.*
@@ -27,22 +29,31 @@ import coil.compose.AsyncImage
 import com.photobooth.client.data.api.dto.TripDto
 import com.photobooth.client.ui.common.EmptyStateView
 import com.photobooth.client.ui.common.OnResumeEffect
+import com.photobooth.client.ui.memories.CompactReelCard
+import com.photobooth.client.ui.memories.ReelFeatureController
+import com.photobooth.client.ui.memories.ReelOverlayHost
+import com.photobooth.client.ui.memories.rememberSaveReelWithPermission
+import okhttp3.OkHttpClient
 import java.time.LocalDate
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TripsScreen(
     viewModel: LibraryToolsViewModel,
+    okHttpClient: OkHttpClient,
     onBack: () -> Unit,
     onOpenAlbum: (String) -> Unit
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val reelState by viewModel.reelState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     var showCreateDialog by remember { mutableStateOf(false) }
     var deleteTarget by remember { mutableStateOf<TripDto?>(null) }
+    val requestSaveReel = rememberSaveReelWithPermission(viewModel.reelController)
 
     OnResumeEffect {
         viewModel.loadTrips()
+        viewModel.reelController.loadReels()
     }
 
     LaunchedEffect(state.snackbarMessage) {
@@ -62,7 +73,10 @@ fun TripsScreen(
                     }
                 },
                 actions = {
-                    IconButton(onClick = viewModel::loadTrips) {
+                    IconButton(onClick = {
+                        viewModel.loadTrips()
+                        viewModel.reelController.loadReels()
+                    }) {
                         Icon(Icons.Filled.Refresh, contentDescription = "Refresh trips")
                     }
                 }
@@ -108,6 +122,9 @@ fun TripsScreen(
                         modifier = Modifier.fillMaxSize()
                     ) {
                         items(state.trips, key = { it.id }) { trip ->
+                            val tripReels = remember(reelState.reels, trip.id) {
+                                ReelFeatureController.filterReelsForSource(reelState.reels, "trip", trip.id)
+                            }
                             ElevatedCard(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -119,74 +136,126 @@ fun TripsScreen(
                                         }
                                     }
                             ) {
-                                Row(
+                                Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(64.dp)
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(MaterialTheme.colorScheme.surfaceVariant),
-                                        contentAlignment = Alignment.Center
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                                     ) {
-                                        val coverId = trip.coverPhotoId
-                                        if (!coverId.isNullOrBlank()) {
-                                            AsyncImage(
-                                                model = viewModel.mediaUrlBuilder.photoThumbUrl(coverId),
-                                                contentDescription = trip.title,
-                                                contentScale = ContentScale.Crop,
-                                                modifier = Modifier.fillMaxSize()
+                                        Box(
+                                            modifier = Modifier
+                                                .size(64.dp)
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(MaterialTheme.colorScheme.surfaceVariant),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            val coverId = trip.coverPhotoId
+                                            if (!coverId.isNullOrBlank()) {
+                                                AsyncImage(
+                                                    model = viewModel.mediaUrlBuilder.photoThumbUrl(coverId),
+                                                    contentDescription = trip.title,
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier.fillMaxSize()
+                                                )
+                                            } else {
+                                                Icon(
+                                                    Icons.Filled.Luggage,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                        }
+
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = trip.title.ifBlank { "${trip.startDate} – ${trip.endDate}" },
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
                                             )
-                                        } else {
+                                            Text(
+                                                text = "${trip.startDate} → ${trip.endDate}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                            Text(
+                                                text = "${trip.photoCount} photo(s)",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+
+                                        IconButton(
+                                            onClick = { viewModel.syncTrip(trip.id) },
+                                            enabled = state.syncingTripId != trip.id
+                                        ) {
+                                            if (state.syncingTripId == trip.id) {
+                                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                            } else {
+                                                Icon(Icons.Filled.Sync, contentDescription = "Sync new photos")
+                                            }
+                                        }
+
+                                        IconButton(onClick = { deleteTarget = trip }) {
                                             Icon(
-                                                Icons.Filled.Luggage,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                                Icons.Filled.Delete,
+                                                contentDescription = "Delete trip",
+                                                tint = MaterialTheme.colorScheme.error
                                             )
                                         }
                                     }
 
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = trip.title.ifBlank { "${trip.startDate} – ${trip.endDate}" },
-                                            style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = FontWeight.SemiBold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = "${trip.startDate} → ${trip.endDate}",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                        Text(
-                                            text = "${trip.photoCount} photo(s)",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.primary
-                                        )
-                                    }
-
-                                    IconButton(
-                                        onClick = { viewModel.syncTrip(trip.id) },
-                                        enabled = state.syncingTripId != trip.id
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        if (state.syncingTripId == trip.id) {
-                                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                                        } else {
-                                            Icon(Icons.Filled.Sync, contentDescription = "Sync new photos")
+                                        FilledTonalButton(
+                                            onClick = { viewModel.openCreateTripReel(trip) },
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                            modifier = Modifier.height(34.dp)
+                                        ) {
+                                            Icon(
+                                                Icons.Filled.MovieCreation,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("Create reel", style = MaterialTheme.typography.labelMedium)
+                                        }
+                                        if (tripReels.isNotEmpty()) {
+                                            Text(
+                                                text = "${tripReels.size} reel(s)",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
                                         }
                                     }
 
-                                    IconButton(onClick = { deleteTarget = trip }) {
-                                        Icon(
-                                            Icons.Filled.Delete,
-                                            contentDescription = "Delete trip",
-                                            tint = MaterialTheme.colorScheme.error
-                                        )
+                                    if (tripReels.isNotEmpty()) {
+                                        LazyRow(
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            items(tripReels, key = { it.id }) { reel ->
+                                                CompactReelCard(
+                                                    reel = reel,
+                                                    mediaUrlBuilder = viewModel.mediaUrlBuilder,
+                                                    isSaving = reelState.isSavingReelId == reel.id,
+                                                    isSharing = reelState.isSharingReelId == reel.id,
+                                                    onPlay = { viewModel.reelController.openPlayer(reel) },
+                                                    onSave = { requestSaveReel(reel) },
+                                                    onShare = { viewModel.reelController.shareReel(reel) },
+                                                    onDelete = { viewModel.reelController.deleteReel(reel.id) }
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -298,4 +367,9 @@ fun TripsScreen(
             }
         )
     }
+
+    ReelOverlayHost(
+        reelController = viewModel.reelController,
+        okHttpClient = okHttpClient
+    )
 }

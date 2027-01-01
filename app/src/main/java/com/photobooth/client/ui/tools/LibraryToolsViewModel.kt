@@ -6,7 +6,10 @@ import com.photobooth.client.data.api.MediaUrlBuilder
 import com.photobooth.client.data.api.dto.*
 import com.photobooth.client.data.repository.AlbumRepository
 import com.photobooth.client.data.repository.ApiErrorParser
+import com.photobooth.client.data.repository.MemorySettingsRepository
 import com.photobooth.client.data.repository.PhotoRepository
+import com.photobooth.client.ui.memories.ReelFeatureController
+import com.photobooth.client.ui.memories.ReelFeatureUiState
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -43,12 +46,23 @@ data class LibraryToolsUiState(
 class LibraryToolsViewModel @Inject constructor(
     private val photoRepository: PhotoRepository,
     private val albumRepository: AlbumRepository,
+    private val memoryRepository: MemorySettingsRepository,
     val mediaUrlBuilder: MediaUrlBuilder,
     private val errorParser: ApiErrorParser
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(LibraryToolsUiState())
     val uiState: StateFlow<LibraryToolsUiState> = _uiState.asStateFlow()
+
+    val reelController = ReelFeatureController(
+        scope = viewModelScope,
+        memoryRepository = memoryRepository,
+        photoRepository = photoRepository,
+        mediaUrlBuilder = mediaUrlBuilder,
+        errorParser = errorParser,
+        onMessage = { msg -> _uiState.update { it.copy(snackbarMessage = msg) } }
+    )
+    val reelState: StateFlow<ReelFeatureUiState> = reelController.state
 
     // --- Duplicate Check ---
 
@@ -279,6 +293,16 @@ class LibraryToolsViewModel @Inject constructor(
                 listOf(synced) + current
             }
         }
+    }
+
+    fun openCreateTripReel(trip: TripDto) {
+        val label = trip.title.ifBlank { "${trip.startDate} – ${trip.endDate}" }
+        reelController.openCreateReelSheet(
+            sourceType = "trip",
+            sourceId = trip.id,
+            sourceTitle = label,
+            albumIdForPicker = trip.albumId.takeIf { it.isNotBlank() }
+        )
     }
 
     fun deleteTrip(tripId: String, deleteAlbum: Boolean = false) {
