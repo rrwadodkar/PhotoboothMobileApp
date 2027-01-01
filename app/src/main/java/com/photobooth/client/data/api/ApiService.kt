@@ -71,8 +71,25 @@ interface ApiService {
     @POST("api/v1/albums/{id}/photos")
     suspend fun uploadPhoto(
         @Path("id") albumId: String,
-        @Part file: MultipartBody.Part
+        @Part file: MultipartBody.Part,
+        @Header("X-File-SHA256") sha256: String? = null
     ): Response<UploadPhotoResponse>
+
+    @POST("api/v1/photos/sync/check")
+    suspend fun checkSyncStatus(@Body request: SyncCheckRequest): Response<SyncCheckResponse>
+
+    @GET("api/v1/photos/hashes")
+    suspend fun listSyncedHashes(): Response<SyncedHashesResponse>
+
+    // --- Server-Mounted USB Drive / SD Card Import (/usb) ---
+    @GET("api/v1/usb/sources")
+    suspend fun listUsbSources(): Response<UsbSourcesResponse>
+
+    @POST("api/v1/usb/scan")
+    suspend fun scanUsbSource(@Body request: UsbScanRequest): Response<UsbScanResponse>
+
+    @POST("api/v1/usb/import")
+    suspend fun importUsbSource(@Body request: UsbScanRequest): Response<UsbImportResponse>
 
     // --- Resumable Chunked Upload Sessions (> 16 MB) ---
     @POST("api/v1/uploads/sessions")

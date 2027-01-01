@@ -17,7 +17,9 @@ import androidx.work.workDataOf
 import com.photobooth.client.R
 import com.photobooth.client.data.api.ApiService
 import com.photobooth.client.data.api.dto.CreateAlbumRequest
+import com.photobooth.client.data.discovery.EndpointType
 import com.photobooth.client.data.discovery.ServerDiscoveryManager
+import com.photobooth.client.data.discovery.TailscaleUtils
 import com.photobooth.client.data.local.BackupSettingsStore
 import com.photobooth.client.data.local.TokenStore
 import com.photobooth.client.data.local.db.BackedUpMediaDao
@@ -37,9 +39,11 @@ class PhotoBackupWorker @AssistedInject constructor(
     private val backupSettingsStore: BackupSettingsStore,
     private val backedUpMediaDao: BackedUpMediaDao,
     private val mediaStoreScanner: MediaStoreScanner,
+    private val librarySyncChecker: LibrarySyncChecker,
     private val resumableUploadManager: ResumableUploadManager,
     private val exifMetadataExtractor: ExifMetadataExtractor,
-    private val serverDiscoveryManager: ServerDiscoveryManager
+    private val serverDiscoveryManager: ServerDiscoveryManager,
+    private val usbConnectionMonitor: UsbConnectionMonitor
 ) : CoroutineWorker(appContext, params) {
 
     override suspend fun doWork(): Result {
@@ -48,11 +52,13 @@ class PhotoBackupWorker @AssistedInject constructor(
         }
 
         val isManual = inputData.getBoolean(KEY_MANUAL_TRIGGER, false)
+        val isUsbTrigger = inputData.getBoolean(KEY_USB_TRIGGER, false)
+        val usbConnectedNow = usbConnectionMonitor.isUsbConnectedNow()
         val settings = backupSettingsStore.getSnapshot()
         if (settings.syncPaused) {
             return Result.success()
         }
-        if (!isManual && !settings.autoBackupEnabled) {
+        if (!isManual && !(isUsbTrigger && settings.usbTransferEnabled) && !settings.autoBackupEnabled) {
             return Result.success()
         }
 
@@ -60,12 +66,35 @@ class PhotoBackupWorker @AssistedInject constructor(
             return Result.failure(workDataOf(KEY_ERROR to "Missing photo library permission"))
         }
 
+        val preferUsb = isUsbTrigger || (usbConnectedNow && settings.usbTransferEnabled)
         ensureNotificationChannel()
         runCatching {
-            setForeground(createForegroundInfo("Scanning camera roll...", 0, 0))
+            setForeground(
+                createForegroundInfo(
+                    if (preferUsb) "Checking USB transfer..." else "Scanning camera roll...",
+                    0,
+                    0,
+                    preferUsb
+                )
+            )
         }
 
-        serverDiscoveryManager.ensureReachableServer()
+        val discovered = serverDiscoveryManager.ensureReachableServer(preferUsb = preferUsb)
+        val onUsbTransport = discovered?.source?.isUsb == true ||
+            TailscaleUtils.classifyEndpoint(tokenStore.getServerBaseUrl()) == EndpointType.USB ||
+            serverDiscoveryManager.hasActiveUsbTetherNetwork()
+
+        if (isUsbTrigger && !isManual &&
+            !shouldAllowUsbTransfer(
+                wifiOnly = settings.wifiOnly,
+                onUsbTransport = onUsbTransport,
+                onUnmeteredWifi = serverDiscoveryManager.isOnUnmeteredWifi()
+            )
+        ) {
+            return Result.success(
+                workDataOf(KEY_ERROR to "USB power connected; waiting for USB tunnel/tether or Wi-Fi")
+            )
+        }
 
         val excludedFolders = settings.excludedFolderNames.map { it.lowercase() }.toSet()
         val deviceImages = mediaStoreScanner.scanCameraRoll(appContext.contentResolver)
@@ -77,10 +106,13 @@ class PhotoBackupWorker @AssistedInject constructor(
             when {
                 record == null -> true
                 record.status == BackupStatus.FAILED -> true
+                record.status == BackupStatus.SKIPPED_TOO_LARGE ->
+                    record.dateModified != item.dateModified || record.sizeBytes != item.sizeBytes
                 record.status == BackupStatus.UPLOADED ||
-                    record.status == BackupStatus.DEDUPLICATED ||
-                    record.status == BackupStatus.SKIPPED_TOO_LARGE ->
-                    record.dateModified != item.dateModified
+                    record.status == BackupStatus.DEDUPLICATED ->
+                    record.dateModified != item.dateModified ||
+                        record.sizeBytes != item.sizeBytes ||
+                        record.remotePhotoId.isNullOrBlank()
                 else -> true
             }
         }
@@ -95,6 +127,144 @@ class PhotoBackupWorker @AssistedInject constructor(
             )
         }
 
+        val oversized = mutableListOf<LocalMediaItem>()
+        val checkCandidates = mutableListOf<LocalMediaItem>()
+        for (item in pending) {
+            if (item.sizeBytes > ContentUriRequestBody.maxUploadBytesForMime(item.mimeType)) {
+                oversized += item
+            } else {
+                checkCandidates += item
+            }
+        }
+
+        oversized.forEach { item ->
+            backedUpMediaDao.upsert(
+                BackedUpMediaEntity(
+                    mediaStoreId = item.mediaStoreId,
+                    contentUri = item.contentUri.toString(),
+                    displayName = item.displayName,
+                    mimeType = item.mimeType,
+                    sizeBytes = item.sizeBytes,
+                    dateModified = item.dateModified,
+                    albumId = existingById[item.mediaStoreId]?.albumId
+                        ?: settings.targetAlbumId.orEmpty(),
+                    remotePhotoId = null,
+                    status = BackupStatus.SKIPPED_TOO_LARGE,
+                    activeUploadId = null,
+                    errorMessage = "Exceeds 4 GB server upload limit"
+                )
+            )
+        }
+
+        var lastHashNotifyMs = 0L
+        val syncPlan = try {
+            librarySyncChecker.buildSyncPlan(
+                contentResolver = appContext.contentResolver,
+                candidates = checkCandidates,
+                existingRecordsById = existingById,
+                onHashProgress = { index, total, item ->
+                    val now = System.currentTimeMillis()
+                    if (now - lastHashNotifyMs >= 350L) {
+                        lastHashNotifyMs = now
+                        setProgress(
+                            workDataOf(
+                                KEY_TOTAL to total,
+                                KEY_COMPLETED to index,
+                                KEY_CURRENT_FILE to "Checking ${item.displayName}",
+                                KEY_CURRENT_FILE_UPLOADED_BYTES to 0L,
+                                KEY_CURRENT_FILE_TOTAL_BYTES to 0L,
+                                KEY_UPLOADED to 0,
+                                KEY_DEDUPLICATED to 0
+                            )
+                        )
+                        runCatching {
+                            setForeground(
+                                createForegroundInfo(
+                                    "Checking library (${index + 1}/$total)...",
+                                    index + 1,
+                                    total,
+                                    onUsbTransport
+                                )
+                            )
+                        }
+                    }
+                }
+            )
+        } catch (_: UploadAuthExpiredException) {
+            return Result.failure(workDataOf(KEY_ERROR to "Session expired"))
+        } catch (_: RetryableUploadException) {
+            return if (runAttemptCount < 3) Result.retry() else Result.failure(workDataOf(KEY_ERROR to "Sync check failed"))
+        } catch (_: IOException) {
+            return if (runAttemptCount < 3) Result.retry() else Result.failure(workDataOf(KEY_ERROR to "Network error during sync check"))
+        }
+
+        var uploadedCount = 0
+        var deduplicatedCount = 0
+        var failedCount = 0
+        var transientFailure = false
+
+        // Mark library-wide matches synced immediately with 0 bytes uploaded.
+        for (synced in syncPlan.alreadySynced) {
+            val item = synced.item
+            val existing = existingById[item.mediaStoreId]
+            val match = synced.match
+            val remotePhotoId = match?.photoId?.takeIf { it.isNotBlank() }
+                ?: existing?.remotePhotoId
+            val albumId = match?.albumId?.takeIf { it.isNotBlank() }
+                ?: existing?.albumId?.takeIf { it.isNotBlank() }
+                ?: settings.targetAlbumId.orEmpty()
+            deduplicatedCount++
+            backedUpMediaDao.upsert(
+                BackedUpMediaEntity(
+                    mediaStoreId = item.mediaStoreId,
+                    contentUri = item.contentUri.toString(),
+                    displayName = item.displayName,
+                    mimeType = item.mimeType,
+                    sizeBytes = item.sizeBytes,
+                    dateModified = item.dateModified,
+                    albumId = albumId,
+                    remotePhotoId = remotePhotoId,
+                    status = BackupStatus.DEDUPLICATED,
+                    metadataSynced = true,
+                    activeUploadId = null,
+                    sha256 = synced.sha256
+                )
+            )
+        }
+
+        for (item in syncPlan.unreadableItems) {
+            failedCount++
+            backedUpMediaDao.upsert(
+                BackedUpMediaEntity(
+                    mediaStoreId = item.mediaStoreId,
+                    contentUri = item.contentUri.toString(),
+                    displayName = item.displayName,
+                    mimeType = item.mimeType,
+                    sizeBytes = item.sizeBytes,
+                    dateModified = item.dateModified,
+                    albumId = existingById[item.mediaStoreId]?.albumId
+                        ?: settings.targetAlbumId.orEmpty(),
+                    remotePhotoId = null,
+                    status = BackupStatus.FAILED,
+                    activeUploadId = null,
+                    errorMessage = "Unable to read media stream"
+                )
+            )
+        }
+
+        val toUpload = syncPlan.missingToUpload
+        if (toUpload.isEmpty()) {
+            return Result.success(
+                workDataOf(
+                    KEY_TOTAL to pending.size,
+                    KEY_COMPLETED to pending.size,
+                    KEY_UPLOADED to 0,
+                    KEY_DEDUPLICATED to deduplicatedCount,
+                    KEY_FAILED to failedCount
+                )
+            )
+        }
+
         val albumIdByTitle = mutableMapOf<String, String>()
         val singleFallbackAlbumId = if (settings.mirrorFolderAlbums) {
             val albums = runCatching { apiService.getAlbums() }.getOrNull() ?: return Result.retry()
@@ -104,19 +274,18 @@ class PhotoBackupWorker @AssistedInject constructor(
             resolveTargetAlbumId(settings.targetAlbumId) ?: return Result.retry()
         }
 
-        var uploadedCount = 0
-        var deduplicatedCount = 0
-        var failedCount = 0
-        var transientFailure = false
+        val handledHashesThisRun = mutableMapOf<String, Pair<String?, String>>()
 
-        pending.forEachIndexed { index, item ->
+        toUpload.forEachIndexed { index, hashedItem ->
             if (isStopped) {
                 return Result.retry()
             }
+            val item = hashedItem.item
+            val sha256 = hashedItem.sha256
 
             setProgress(
                 workDataOf(
-                    KEY_TOTAL to pending.size,
+                    KEY_TOTAL to toUpload.size,
                     KEY_COMPLETED to index,
                     KEY_CURRENT_FILE to item.displayName,
                     KEY_CURRENT_FILE_UPLOADED_BYTES to 0L,
@@ -130,7 +299,8 @@ class PhotoBackupWorker @AssistedInject constructor(
                     createForegroundInfo(
                         "Backing up ${item.displayName}",
                         index + 1,
-                        pending.size
+                        toUpload.size,
+                        onUsbTransport
                     )
                 )
             }
@@ -145,8 +315,8 @@ class PhotoBackupWorker @AssistedInject constructor(
                 singleFallbackAlbumId!!
             }
 
-            val maxUploadBytes = ContentUriRequestBody.maxUploadBytesForMime(item.mimeType)
-            if (item.sizeBytes > maxUploadBytes) {
+            handledHashesThisRun[sha256]?.let { (knownPhotoId, knownAlbumId) ->
+                deduplicatedCount++
                 backedUpMediaDao.upsert(
                     BackedUpMediaEntity(
                         mediaStoreId = item.mediaStoreId,
@@ -155,11 +325,12 @@ class PhotoBackupWorker @AssistedInject constructor(
                         mimeType = item.mimeType,
                         sizeBytes = item.sizeBytes,
                         dateModified = item.dateModified,
-                        albumId = itemAlbumId,
-                        remotePhotoId = null,
-                        status = BackupStatus.SKIPPED_TOO_LARGE,
+                        albumId = knownAlbumId,
+                        remotePhotoId = knownPhotoId,
+                        status = BackupStatus.DEDUPLICATED,
+                        metadataSynced = true,
                         activeUploadId = null,
-                        errorMessage = "Exceeds 4 GB server upload limit"
+                        sha256 = sha256
                     )
                 )
                 return@forEachIndexed
@@ -176,6 +347,7 @@ class PhotoBackupWorker @AssistedInject constructor(
                     mimeType = item.mimeType,
                     knownSizeBytes = item.sizeBytes,
                     existingUploadId = currentSessionId,
+                    precomputedSha256 = sha256,
                     onSessionCreated = { newUploadId ->
                         currentSessionId = newUploadId
                         backedUpMediaDao.upsert(
@@ -191,6 +363,7 @@ class PhotoBackupWorker @AssistedInject constructor(
                                 status = BackupStatus.FAILED,
                                 metadataSynced = false,
                                 activeUploadId = newUploadId,
+                                sha256 = sha256,
                                 errorMessage = "Upload in progress"
                             )
                         )
@@ -201,7 +374,7 @@ class PhotoBackupWorker @AssistedInject constructor(
                             lastProgressMs = now
                             setProgress(
                                 workDataOf(
-                                    KEY_TOTAL to pending.size,
+                                    KEY_TOTAL to toUpload.size,
                                     KEY_COMPLETED to index,
                                     KEY_CURRENT_FILE to item.displayName,
                                     KEY_CURRENT_FILE_UPLOADED_BYTES to uploadedBytes,
@@ -219,7 +392,7 @@ class PhotoBackupWorker @AssistedInject constructor(
                                 "Backing up ${item.displayName}"
                             }
                             runCatching {
-                                setForeground(createForegroundInfo(label, index + 1, pending.size))
+                                setForeground(createForegroundInfo(label, index + 1, toUpload.size, onUsbTransport))
                             }
                         }
                     }
@@ -228,6 +401,7 @@ class PhotoBackupWorker @AssistedInject constructor(
                 when (outcome) {
                     is UploadOutcome.Uploaded -> {
                         uploadedCount++
+                        handledHashesThisRun[sha256] = outcome.photoId to itemAlbumId
                         val metadataPatch = runCatching { exifMetadataExtractor.extract(item.contentUri) }.getOrNull()
                         val patchedCleanly = if (metadataPatch != null && outcome.photoId.isNotBlank()) {
                             runCatching { apiService.updatePhotoMetadata(outcome.photoId, metadataPatch) }.isSuccess
@@ -246,13 +420,16 @@ class PhotoBackupWorker @AssistedInject constructor(
                                 remotePhotoId = outcome.photoId,
                                 status = BackupStatus.UPLOADED,
                                 metadataSynced = patchedCleanly,
-                                activeUploadId = null
+                                activeUploadId = null,
+                                sha256 = sha256
                             )
                         )
                     }
 
                     is UploadOutcome.Deduplicated -> {
                         deduplicatedCount++
+                        val effectiveAlbumId = outcome.existingAlbumId?.takeIf { it.isNotBlank() } ?: itemAlbumId
+                        handledHashesThisRun[sha256] = outcome.existingPhotoId to effectiveAlbumId
                         backedUpMediaDao.upsert(
                             BackedUpMediaEntity(
                                 mediaStoreId = item.mediaStoreId,
@@ -261,10 +438,12 @@ class PhotoBackupWorker @AssistedInject constructor(
                                 mimeType = item.mimeType,
                                 sizeBytes = item.sizeBytes,
                                 dateModified = item.dateModified,
-                                albumId = itemAlbumId,
+                                albumId = effectiveAlbumId,
                                 remotePhotoId = outcome.existingPhotoId,
                                 status = BackupStatus.DEDUPLICATED,
-                                activeUploadId = null
+                                metadataSynced = true,
+                                activeUploadId = null,
+                                sha256 = sha256
                             )
                         )
                     }
@@ -286,6 +465,7 @@ class PhotoBackupWorker @AssistedInject constructor(
                         remotePhotoId = null,
                         status = status,
                         activeUploadId = null,
+                        sha256 = sha256,
                         errorMessage = e.localizedMessage
                     )
                 )
@@ -304,6 +484,7 @@ class PhotoBackupWorker @AssistedInject constructor(
                         remotePhotoId = null,
                         status = BackupStatus.FAILED,
                         activeUploadId = currentSessionId,
+                        sha256 = sha256,
                         errorMessage = e.localizedMessage ?: "Retryable upload error"
                     )
                 )
@@ -322,6 +503,7 @@ class PhotoBackupWorker @AssistedInject constructor(
                         remotePhotoId = null,
                         status = BackupStatus.FAILED,
                         activeUploadId = currentSessionId,
+                        sha256 = sha256,
                         errorMessage = e.localizedMessage ?: "Network error"
                     )
                 )
@@ -339,6 +521,7 @@ class PhotoBackupWorker @AssistedInject constructor(
                         remotePhotoId = null,
                         status = BackupStatus.FAILED,
                         activeUploadId = currentSessionId,
+                        sha256 = sha256,
                         errorMessage = e.localizedMessage ?: "Unexpected upload error"
                     )
                 )
@@ -350,8 +533,9 @@ class PhotoBackupWorker @AssistedInject constructor(
                 setForeground(
                     createForegroundInfo(
                         "Categorizing newly synced photos for spam...",
-                        pending.size,
-                        pending.size
+                        toUpload.size,
+                        toUpload.size,
+                        onUsbTransport
                     )
                 )
             }
@@ -360,8 +544,8 @@ class PhotoBackupWorker @AssistedInject constructor(
         }
 
         val output = workDataOf(
-            KEY_TOTAL to pending.size,
-            KEY_COMPLETED to pending.size,
+            KEY_TOTAL to toUpload.size,
+            KEY_COMPLETED to toUpload.size,
             KEY_UPLOADED to uploadedCount,
             KEY_DEDUPLICATED to deduplicatedCount,
             KEY_FAILED to failedCount
@@ -470,10 +654,15 @@ class PhotoBackupWorker @AssistedInject constructor(
         }
     }
 
-    private fun createForegroundInfo(text: String, progress: Int, max: Int): ForegroundInfo {
+    private fun createForegroundInfo(
+        text: String,
+        progress: Int,
+        max: Int,
+        usbTransfer: Boolean = false
+    ): ForegroundInfo {
         val notification = NotificationCompat.Builder(appContext, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_upload)
-            .setContentTitle("Photobooth Auto-Backup")
+            .setContentTitle(if (usbTransfer) "Photobooth USB Transfer" else "Photobooth Auto-Backup")
             .setContentText(text)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
@@ -503,6 +692,7 @@ class PhotoBackupWorker @AssistedInject constructor(
         const val DEFAULT_BACKUP_ALBUM = "Camera Roll"
 
         const val KEY_MANUAL_TRIGGER = "manual_trigger"
+        const val KEY_USB_TRIGGER = "usb_trigger"
         const val KEY_TOTAL = "total"
         const val KEY_COMPLETED = "completed"
         const val KEY_UPLOADED = "uploaded"
@@ -512,6 +702,15 @@ class PhotoBackupWorker @AssistedInject constructor(
         const val KEY_CURRENT_FILE_UPLOADED_BYTES = "current_file_uploaded_bytes"
         const val KEY_CURRENT_FILE_TOTAL_BYTES = "current_file_total_bytes"
         const val KEY_ERROR = "error"
+
+        fun shouldAllowUsbTransfer(
+            wifiOnly: Boolean,
+            onUsbTransport: Boolean,
+            onUnmeteredWifi: Boolean
+        ): Boolean {
+            if (!wifiOnly) return true
+            return onUsbTransport || onUnmeteredWifi
+        }
 
         fun resolveAlbumTitleForFolder(folderName: String): String {
             val clean = folderName.trim()

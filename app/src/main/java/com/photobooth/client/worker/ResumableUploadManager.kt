@@ -98,6 +98,7 @@ class ResumableUploadManager @Inject constructor(
         mimeType: String,
         knownSizeBytes: Long,
         existingUploadId: String? = null,
+        precomputedSha256: String? = null,
         onSessionCreated: suspend (String) -> Unit = {},
         onProgress: suspend (uploadedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> }
     ): UploadOutcome {
@@ -112,6 +113,9 @@ class ResumableUploadManager @Inject constructor(
             throw NonRetryableUploadException(413, "Exceeds 4 GB server upload limit")
         }
 
+        val sha256 = precomputedSha256?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+            ?: ContentUriRequestBody.computeSha256Hex(resolver, uri)
+
         if (sizeBytes <= 0L || sizeBytes <= ContentUriRequestBody.CHUNKED_UPLOAD_THRESHOLD_BYTES) {
             onProgress(0L, sizeBytes.coerceAtLeast(1L))
             val part = ContentUriRequestBody.createMultipartPart(
@@ -122,7 +126,7 @@ class ResumableUploadManager @Inject constructor(
                 mimeType = mimeType,
                 knownSizeBytes = sizeBytes
             )
-            val response = apiService.uploadPhoto(albumId, part)
+            val response = apiService.uploadPhoto(albumId, part, sha256 = sha256)
             return when {
                 response.isSuccessful -> {
                     onProgress(sizeBytes.coerceAtLeast(1L), sizeBytes.coerceAtLeast(1L))
@@ -130,7 +134,8 @@ class ResumableUploadManager @Inject constructor(
                 }
                 response.code() == 409 -> {
                     val errJson = response.errorBody()?.string().orEmpty()
-                    UploadOutcome.Deduplicated(parseExistingPhotoId(errJson))
+                    val dup = parseDuplicateResponse(errJson)
+                    UploadOutcome.Deduplicated(dup?.existingPhotoId, dup?.existingAlbumId)
                 }
                 response.code() == 401 -> throw UploadAuthExpiredException()
                 response.code() == 413 || response.code() == 415 ->
@@ -152,7 +157,7 @@ class ResumableUploadManager @Inject constructor(
 
         if (session == null || session.uploadId.isBlank()) {
             currentCoroutineContext().ensureActive()
-            val sha256 = ContentUriRequestBody.computeSha256Hex(resolver, uri)
+            val resolvedSha256 = sha256
                 ?: throw NonRetryableUploadException(400, "Failed to compute SHA-256 checksum")
             val createResp = apiService.createUploadSession(
                 CreateUploadSessionRequest(
@@ -160,7 +165,7 @@ class ResumableUploadManager @Inject constructor(
                     filename = displayName,
                     contentType = mimeType.ifBlank { "application/octet-stream" },
                     totalSize = sizeBytes,
-                    sha256 = sha256
+                    sha256 = resolvedSha256
                 )
             )
             when {
@@ -171,7 +176,8 @@ class ResumableUploadManager @Inject constructor(
                 }
                 createResp.code() == 409 -> {
                     val errJson = createResp.errorBody()?.string().orEmpty()
-                    return UploadOutcome.Deduplicated(parseExistingPhotoId(errJson))
+                    val dup = parseDuplicateResponse(errJson)
+                    return UploadOutcome.Deduplicated(dup?.existingPhotoId, dup?.existingAlbumId)
                 }
                 createResp.code() == 401 -> throw UploadAuthExpiredException()
                 createResp.code() == 413 || createResp.code() == 415 ->
@@ -236,7 +242,8 @@ class ResumableUploadManager @Inject constructor(
             completeResp.isSuccessful -> UploadOutcome.Uploaded(completeResp.body()?.id.orEmpty())
             completeResp.code() == 409 -> {
                 val errJson = completeResp.errorBody()?.string().orEmpty()
-                UploadOutcome.Deduplicated(parseExistingPhotoId(errJson))
+                val dup = parseDuplicateResponse(errJson)
+                UploadOutcome.Deduplicated(dup?.existingPhotoId, dup?.existingAlbumId)
             }
             completeResp.code() == 401 -> throw UploadAuthExpiredException()
             completeResp.code() == 413 || completeResp.code() == 415 ->
@@ -250,8 +257,8 @@ class ResumableUploadManager @Inject constructor(
         runCatching { apiService.deleteUploadSession(uploadId) }
     }
 
-    private fun parseExistingPhotoId(rawJson: String): String? =
-        runCatching { json.decodeFromString<DuplicatePhotoResponse>(rawJson).existingPhotoId }.getOrNull()
+    private fun parseDuplicateResponse(rawJson: String): DuplicatePhotoResponse? =
+        runCatching { json.decodeFromString<DuplicatePhotoResponse>(rawJson) }.getOrNull()
 
     private fun parseUploadedBytes(rawJson: String): Long? =
         runCatching { json.decodeFromString<UploadSessionResponse>(rawJson).uploadedBytes }.getOrNull()

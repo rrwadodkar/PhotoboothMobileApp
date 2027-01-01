@@ -18,7 +18,10 @@ import javax.inject.Singleton
 
 sealed interface UploadOutcome {
     data class Uploaded(val photoId: String) : UploadOutcome
-    data class Deduplicated(val existingPhotoId: String?) : UploadOutcome
+    data class Deduplicated(
+        val existingPhotoId: String?,
+        val existingAlbumId: String? = null
+    ) : UploadOutcome
 }
 
 @Singleton
@@ -62,12 +65,14 @@ class PhotoRepository @Inject constructor(
         val sizeBytes = ContentUriRequestBody.querySizeBytes(resolver, uri)
         val displayName = ContentUriRequestBody.queryDisplayName(resolver, uri)
             ?: "upload_${System.currentTimeMillis()}"
+        val sha256 = ContentUriRequestBody.computeSha256Hex(resolver, uri)
         val outcome = resumableUploadManager.uploadMedia(
             albumId = albumId,
             uri = uri,
             displayName = displayName,
             mimeType = mimeType,
-            knownSizeBytes = sizeBytes
+            knownSizeBytes = sizeBytes,
+            precomputedSha256 = sha256
         )
         var metadataSynced = false
         if (outcome is UploadOutcome.Uploaded && outcome.photoId.isNotBlank()) {
@@ -78,7 +83,7 @@ class PhotoRepository @Inject constructor(
                 false
             }
         }
-        recordManualMediaStoreUpload(albumId, uri, sizeBytes, outcome, metadataSynced)
+        recordManualMediaStoreUpload(albumId, uri, sizeBytes, sha256, outcome, metadataSynced)
         outcome
     }
 
@@ -86,6 +91,7 @@ class PhotoRepository @Inject constructor(
         albumId: String,
         uri: Uri,
         sizeBytes: Long,
+        sha256: String?,
         outcome: UploadOutcome,
         metadataSynced: Boolean = false
     ) {
@@ -95,6 +101,10 @@ class PhotoRepository @Inject constructor(
             is UploadOutcome.Uploaded -> outcome.photoId
             is UploadOutcome.Deduplicated -> outcome.existingPhotoId
         }
+        val effectiveAlbumId = when (outcome) {
+            is UploadOutcome.Uploaded -> albumId
+            is UploadOutcome.Deduplicated -> outcome.existingAlbumId?.takeIf { it.isNotBlank() } ?: albumId
+        }
         val status = when (outcome) {
             is UploadOutcome.Uploaded -> BackupStatus.UPLOADED
             is UploadOutcome.Deduplicated -> BackupStatus.DEDUPLICATED
@@ -102,6 +112,7 @@ class PhotoRepository @Inject constructor(
         val displayName = ContentUriRequestBody.queryDisplayName(context.contentResolver, uri)
             ?: "IMG_$mediaStoreId.jpg"
         val mimeType = context.contentResolver.getType(uri) ?: "image/jpeg"
+        val dateModified = queryDateModified(uri)
         backedUpMediaDao.upsert(
             BackedUpMediaEntity(
                 mediaStoreId = mediaStoreId,
@@ -109,14 +120,31 @@ class PhotoRepository @Inject constructor(
                 displayName = displayName,
                 mimeType = mimeType,
                 sizeBytes = sizeBytes.coerceAtLeast(0L),
-                dateModified = 0L,
-                albumId = albumId,
+                dateModified = dateModified,
+                albumId = effectiveAlbumId,
                 remotePhotoId = remoteId,
                 status = status,
-                metadataSynced = metadataSynced
+                metadataSynced = metadataSynced,
+                sha256 = sha256
             )
         )
     }
+
+    private fun queryDateModified(uri: Uri): Long =
+        runCatching {
+            context.contentResolver.query(
+                uri,
+                arrayOf(MediaStore.MediaColumns.DATE_MODIFIED),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED)
+                    if (idx >= 0 && !cursor.isNull(idx)) cursor.getLong(idx) else 0L
+                } else 0L
+            } ?: 0L
+        }.getOrDefault(0L)
 
     suspend fun toggleFavorite(photoId: String): Result<Boolean> = runCatching {
         apiService.toggleFavorite(photoId).isFavorite

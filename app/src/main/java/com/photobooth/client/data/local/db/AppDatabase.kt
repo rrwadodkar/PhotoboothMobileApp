@@ -15,11 +15,12 @@ class BackupStatusConverters {
 }
 
 @Database(
-    entities = [BackedUpMediaEntity::class],
-    version = 3,
+    entities = [BackedUpMediaEntity::class, MediaHashCacheEntity::class],
+    version = 4,
     exportSchema = true
 )
 @TypeConverters(BackupStatusConverters::class)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun backedUpMediaDao(): BackedUpMediaDao
+    abstract fun mediaHashCacheDao(): MediaHashCacheDao
 }

@@ -141,7 +141,112 @@ data class UploadPhotoResponse(
 data class DuplicatePhotoResponse(
     val error: String = "",
     @SerialName("existing_photo_id") val existingPhotoId: String? = null,
+    @SerialName("existing_album_id") val existingAlbumId: String? = null,
+    @SerialName("already_in_album") val alreadyInAlbum: Boolean = false,
     val url: String? = null
+)
+
+@Serializable
+data class SyncCheckRequest(
+    val hashes: List<String> = emptyList(),
+    val filenames: List<String> = emptyList()
+)
+
+@Serializable
+data class SyncPhotoMatchDto(
+    @SerialName("photo_id") val photoId: String = "",
+    @SerialName("album_id") val albumId: String = "",
+    @SerialName("album_title") val albumTitle: String = "",
+    val sha256: String? = null,
+    val filename: String? = null,
+    @SerialName("file_path") val filePath: String? = null,
+    @SerialName("already_in_album") val alreadyInAlbum: Boolean = false
+)
+
+@Serializable
+data class SyncCheckResponse(
+    val checked: Int = 0,
+    @SerialName("existing_hashes") val existingHashes: List<String> = emptyList(),
+    @SerialName("missing_hashes") val missingHashes: List<String> = emptyList(),
+    val matches: Map<String, SyncPhotoMatchDto> = emptyMap(),
+    @SerialName("existing_filenames") val existingFilenames: List<String> = emptyList(),
+    @SerialName("missing_filenames") val missingFilenames: List<String> = emptyList(),
+    @SerialName("filename_matches") val filenameMatches: Map<String, SyncPhotoMatchDto> = emptyMap()
+)
+
+@Serializable
+data class SyncedHashesResponse(
+    val count: Int = 0,
+    val hashes: List<String> = emptyList(),
+    val photos: List<SyncPhotoMatchDto> = emptyList()
+)
+
+// --- Server-Mounted USB Drive / SD Card Import (/api/v1/usb/*) ---
+
+@Serializable
+data class UsbSourceDto(
+    val name: String = "",
+    val source: String = "",
+    @SerialName("media_count") val mediaCount: Int = 0,
+    @SerialName("total_bytes") val totalBytes: Long = 0L,
+    @SerialName("has_dcim") val hasDcim: Boolean = false
+)
+
+@Serializable
+data class UsbSourcesResponse(
+    val mounted: Boolean = false,
+    @SerialName("usb_dir") val usbDir: String = "/usb",
+    val sources: List<UsbSourceDto> = emptyList()
+)
+
+@Serializable
+data class UsbFolderSummaryDto(
+    @SerialName("album_title") val albumTitle: String = "",
+    val total: Int = 0,
+    @SerialName("new_count") val newCount: Int = 0,
+    @SerialName("new_bytes") val newBytes: Long = 0L
+)
+
+@Serializable
+data class UsbFilePreviewDto(
+    @SerialName("rel_path") val relPath: String = "",
+    val filename: String = "",
+    @SerialName("album_title") val albumTitle: String = "",
+    val size: Long = 0L,
+    @SerialName("is_video") val isVideo: Boolean = false,
+    val sha256: String = ""
+)
+
+@OptIn(ExperimentalSerializationApi::class)
+@Serializable
+data class UsbScanRequest(
+    val source: String = "",
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("target_album_id") val targetAlbumId: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("album_name") val albumName: String? = null,
+    @SerialName("preserve_folders") val preserveFolders: Boolean = true
+)
+
+@Serializable
+data class UsbScanResponse(
+    val source: String = "",
+    @SerialName("total_files") val totalFiles: Int = 0,
+    @SerialName("already_in_library") val alreadyInLibrary: Int = 0,
+    @SerialName("new_files") val newFiles: Int = 0,
+    @SerialName("new_bytes") val newBytes: Long = 0L,
+    val folders: List<UsbFolderSummaryDto> = emptyList(),
+    @SerialName("sample_new") val sampleNew: List<UsbFilePreviewDto> = emptyList()
+)
+
+@Serializable
+data class UsbImportResponse(
+    val source: String = "",
+    val imported: Int = 0,
+    @SerialName("skipped_duplicates") val skippedDuplicates: Int = 0,
+    val failed: Int = 0,
+    @SerialName("albums_created") val albumsCreated: Int = 0,
+    @SerialName("photo_ids") val photoIds: List<String> = emptyList()
 )
 
 @Serializable

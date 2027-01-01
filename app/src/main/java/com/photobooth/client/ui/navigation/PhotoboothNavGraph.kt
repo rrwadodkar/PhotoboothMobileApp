@@ -48,6 +48,8 @@ import com.photobooth.client.ui.tools.AutoOrganizeScreen
 import com.photobooth.client.ui.tools.DuplicatesScreen
 import com.photobooth.client.ui.tools.LibraryToolsViewModel
 import com.photobooth.client.ui.tools.TripsScreen
+import com.photobooth.client.ui.usb.UsbTransferScreen
+import com.photobooth.client.ui.usb.UsbTransferViewModel
 import com.photobooth.client.ui.viewer.PhotoViewerScreen
 import com.photobooth.client.ui.viewer.PhotoViewerViewModel
 import kotlinx.coroutines.launch
@@ -73,6 +75,7 @@ object Routes {
     const val ORGANIZE = "organize"
     const val TRASH = "trash"
     const val SETTINGS = "settings"
+    const val USB_TRANSFER = "usb_transfer"
     const val PHOTO_VIEWER = "viewer/{index}"
 
     fun albumDetail(albumId: String) = "album/$albumId"
@@ -99,6 +102,7 @@ private val drawerItems = listOf(
     NavDestItem(Routes.ALBUMS, "Albums", Icons.Filled.PhotoAlbum),
     NavDestItem(Routes.TIMELINE, "Timeline", Icons.Filled.PhotoLibrary),
     NavDestItem(Routes.DEVICE_GALLERY, "Device Gallery", Icons.Filled.PhoneAndroid),
+    NavDestItem(Routes.USB_TRANSFER, "USB Transfer", Icons.Filled.Usb),
     NavDestItem(Routes.PEOPLE, "People & Families", Icons.Filled.People),
     NavDestItem(Routes.MEMORIES, "Memories", Icons.Filled.MovieCreation),
     NavDestItem(Routes.TAGS_PLACES, "Tags & Places", Icons.AutoMirrored.Filled.Label),
@@ -286,6 +290,7 @@ fun PhotoboothNavGraph(
                             onOpenTrips = { navController.navigate(Routes.TRIPS) },
                             onOpenDuplicates = { navController.navigate(Routes.DUPLICATES) },
                             onOpenOrganize = { navController.navigate(Routes.ORGANIZE) },
+                            onOpenUsbTransfer = { navController.navigate(Routes.USB_TRANSFER) },
                             onAlbumClick = { albumId ->
                                 navController.navigate(Routes.albumDetail(albumId))
                             }
@@ -431,6 +436,7 @@ fun PhotoboothNavGraph(
                             onOpenDuplicates = { navController.navigate(Routes.DUPLICATES) },
                             onOpenOrganize = { navController.navigate(Routes.ORGANIZE) },
                             onOpenTrips = { navController.navigate(Routes.TRIPS) },
+                            onOpenUsbTransfer = { navController.navigate(Routes.USB_TRANSFER) },
                             onSignedOut = {
                                 navController.navigate(Routes.LOGIN) {
                                     popUpTo(0) { inclusive = true }
@@ -465,6 +471,14 @@ fun PhotoboothNavGraph(
                             onOpenAlbum = { albumId ->
                                 navController.navigate(Routes.albumDetail(albumId))
                             }
+                        )
+                    }
+
+                    composable(Routes.USB_TRANSFER) {
+                        val vm: UsbTransferViewModel = hiltViewModel()
+                        UsbTransferScreen(
+                            viewModel = vm,
+                            onBack = { navController.popBackStack() }
                         )
                     }
 

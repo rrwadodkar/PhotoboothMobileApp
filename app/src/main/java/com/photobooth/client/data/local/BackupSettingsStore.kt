@@ -19,6 +19,7 @@ private val Context.backupDataStore: DataStore<Preferences> by preferencesDataSt
 
 data class BackupSettings(
     val autoBackupEnabled: Boolean = false,
+    val usbTransferEnabled: Boolean = true,
     val syncPaused: Boolean = false,
     val mirrorFolderAlbums: Boolean = true,
     val excludedFolderNames: Set<String> = emptySet(),
@@ -36,6 +37,7 @@ class BackupSettingsStore @Inject constructor(
     val settingsFlow: Flow<BackupSettings> = context.backupDataStore.data.map { prefs ->
         BackupSettings(
             autoBackupEnabled = prefs[KEY_AUTO_BACKUP_ENABLED] ?: false,
+            usbTransferEnabled = prefs[KEY_USB_TRANSFER_ENABLED] ?: true,
             syncPaused = prefs[KEY_SYNC_PAUSED] ?: false,
             mirrorFolderAlbums = prefs[KEY_MIRROR_FOLDER_ALBUMS] ?: true,
             excludedFolderNames = prefs[KEY_EXCLUDED_FOLDER_NAMES] ?: emptySet(),
@@ -52,6 +54,15 @@ class BackupSettingsStore @Inject constructor(
     suspend fun setAutoBackupEnabled(enabled: Boolean) {
         context.backupDataStore.edit {
             it[KEY_AUTO_BACKUP_ENABLED] = enabled
+            if (enabled) {
+                it[KEY_SYNC_PAUSED] = false
+            }
+        }
+    }
+
+    suspend fun setUsbTransferEnabled(enabled: Boolean) {
+        context.backupDataStore.edit {
+            it[KEY_USB_TRANSFER_ENABLED] = enabled
             if (enabled) {
                 it[KEY_SYNC_PAUSED] = false
             }
@@ -115,6 +126,7 @@ class BackupSettingsStore @Inject constructor(
 
     companion object {
         private val KEY_AUTO_BACKUP_ENABLED = booleanPreferencesKey("auto_backup_enabled")
+        private val KEY_USB_TRANSFER_ENABLED = booleanPreferencesKey("usb_transfer_enabled")
         private val KEY_SYNC_PAUSED = booleanPreferencesKey("sync_paused")
         private val KEY_MIRROR_FOLDER_ALBUMS = booleanPreferencesKey("mirror_folder_albums")
         private val KEY_EXCLUDED_FOLDER_NAMES = stringSetPreferencesKey("excluded_folder_names")

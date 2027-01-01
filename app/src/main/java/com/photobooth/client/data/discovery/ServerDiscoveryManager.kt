@@ -43,13 +43,18 @@ import javax.inject.Singleton
 import kotlin.time.Duration.Companion.milliseconds
 
 enum class DiscoverySource(val label: String) {
+    USB_ADB_TUNNEL("USB ADB Tunnel"),
+    USB_TETHER("USB Tethering"),
     LAN_SAVED("Saved LAN"),
     LAN_MDNS("LAN mDNS"),
     TAILSCALE_MAGIC_DNS("Tailscale MagicDNS"),
     TAILSCALE_SAVED("Saved Tailscale"),
     TAILSCALE_API("Tailscale Peers"),
     EMULATOR("Emulator Host"),
-    SAVED_DEFAULT("Saved URL")
+    SAVED_DEFAULT("Saved URL");
+
+    val isUsb: Boolean
+        get() = this == USB_ADB_TUNNEL || this == USB_TETHER
 }
 
 data class DiscoveredServer(
@@ -157,23 +162,102 @@ class ServerDiscoveryManager @Inject constructor(
     /**
      * Ensures the active server URL is reachable before background operations like PhotoBackupWorker.
      */
-    suspend fun ensureReachableServer(): DiscoveredServer? {
+    suspend fun ensureReachableServer(preferUsb: Boolean = false): DiscoveredServer? {
+        if (preferUsb) {
+            discoverUsbServer(updateActiveUrl = true)?.let { return it }
+        }
+
         val currentUrl = tokenStore.getServerBaseUrl()
         val currentType = TailscaleUtils.classifyEndpoint(currentUrl)
         val currentHealthy = probeHealth(ProbeCandidate(currentUrl, DiscoverySource.SAVED_DEFAULT))
 
-        // If already on fast LAN and reachable, no need to re-discover.
-        if (currentHealthy != null && currentType == EndpointType.LAN) {
-            return currentHealthy
+        // If already on USB or fast LAN and reachable, no need to re-discover.
+        if (currentHealthy != null && (currentType == EndpointType.USB || currentType == EndpointType.LAN)) {
+            return if (currentType == EndpointType.USB) {
+                currentHealthy.copy(source = DiscoverySource.USB_ADB_TUNNEL)
+            } else {
+                currentHealthy
+            }
         }
 
         // If on Tailscale or unreachable, check whether a better/reachable endpoint exists.
         if (discoverySettingsStore.getSnapshot().autoDiscoveryEnabled) {
-            val discovered = discoverBestServer(updateActiveUrl = true).getOrNull()
+            val discovered = discoverBestServer(updateActiveUrl = true, preferUsb = preferUsb).getOrNull()
             if (discovered != null) return discovered
         }
 
         return currentHealthy
+    }
+
+    fun isOnUnmeteredWifi(): Boolean {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+        val network = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(network) ?: return false
+        return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+    }
+
+    fun hasActiveUsbTetherNetwork(): Boolean {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+        @Suppress("DEPRECATION")
+        return cm.allNetworks.any { network ->
+            val caps = cm.getNetworkCapabilities(network) ?: return@any false
+            val lp = cm.getLinkProperties(network)
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) ||
+                TailscaleUtils.isUsbTetherInterfaceName(lp?.interfaceName)
+        }
+    }
+
+    suspend fun discoverUsbServer(updateActiveUrl: Boolean = true): DiscoveredServer? =
+        withContext(Dispatchers.IO) {
+            val settings = discoverySettingsStore.getSnapshot()
+            val candidates = buildUsbCandidates(settings.serverPort)
+            val found = probeFirstHealthy(candidates) ?: return@withContext null
+            if (updateActiveUrl) {
+                tokenStore.setServerBaseUrl(found.url)
+            }
+            _status.value = DiscoveryStatus.Found(found)
+            found
+        }
+
+    private fun buildUsbCandidates(configuredPort: Int): List<ProbeCandidate> {
+        val candidates = mutableListOf<ProbeCandidate>()
+        val seen = mutableSetOf<String>()
+
+        fun add(url: String, source: DiscoverySource) {
+            val norm = TokenStore.normalizeUrl(url)
+            if (seen.add(norm)) {
+                candidates.add(ProbeCandidate(norm, source))
+            }
+        }
+
+        // 1. USB Tethering gateways (RNDIS / CDC NCM / Ethernet over USB)
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        if (cm != null) {
+            val gateways = mutableListOf<InetAddress>()
+            @Suppress("DEPRECATION")
+            cm.allNetworks.forEach { network ->
+                val caps = cm.getNetworkCapabilities(network) ?: return@forEach
+                val lp = cm.getLinkProperties(network) ?: return@forEach
+                val isUsbNet = caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) ||
+                    TailscaleUtils.isUsbTetherInterfaceName(lp.interfaceName)
+                if (isUsbNet) {
+                    lp.routes.forEach { route ->
+                        route.gateway?.let { gateways.add(it) }
+                    }
+                }
+            }
+            TailscaleUtils.extractUsbGatewayUrls(gateways, configuredPort).forEach { url ->
+                add(url, DiscoverySource.USB_TETHER)
+            }
+        }
+
+        // 2. USB ADB reverse tunnel (adb reverse tcp:3000 tcp:3000)
+        linkedSetOf(configuredPort, 3000, 8080).forEach { port ->
+            add("http://127.0.0.1:$port", DiscoverySource.USB_ADB_TUNNEL)
+        }
+
+        return candidates
     }
 
     /**
@@ -191,10 +275,13 @@ class ServerDiscoveryManager @Inject constructor(
     }
 
     /**
-     * Probes LAN (saved + mDNS) first, then Tailscale (MagicDNS + saved + API peers) when
-     * Tailscale is active or configured, then fallback URLs.
+     * Probes USB (when preferred or active), then LAN (saved + mDNS), then Tailscale
+     * (MagicDNS + saved + API peers), then fallback URLs.
      */
-    suspend fun discoverBestServer(updateActiveUrl: Boolean = true): Result<DiscoveredServer> =
+    suspend fun discoverBestServer(
+        updateActiveUrl: Boolean = true,
+        preferUsb: Boolean = false
+    ): Result<DiscoveredServer> =
         withContext(Dispatchers.IO) {
             discoveryMutex.withLock {
                 _status.value = DiscoveryStatus.Discovering
@@ -210,6 +297,14 @@ class ServerDiscoveryManager @Inject constructor(
                 }
 
                 val currentUrl = tokenStore.getServerBaseUrl()
+
+                // 0. USB tier (ADB reverse 127.0.0.1 or USB Tethering gateway) when USB is connected/preferred
+                if (preferUsb || hasActiveUsbTetherNetwork() || TailscaleUtils.classifyEndpoint(currentUrl) == EndpointType.USB) {
+                    val usbCandidates = buildUsbCandidates(settings.serverPort)
+                    probeFirstHealthy(usbCandidates)?.let { found ->
+                        return@withLock finishSuccess(found, updateActiveUrl)
+                    }
+                }
 
                 // 1. LAN tier (only run when Android 17+ local network permission is granted,
                 // otherwise NsdManager triggers an unrequested system picker dialog).
@@ -284,7 +379,9 @@ class ServerDiscoveryManager @Inject constructor(
         if (updateActiveUrl) {
             tokenStore.setServerBaseUrl(server.url)
         }
-        discoverySettingsStore.recordDiscoveredUrl(server.url)
+        if (!server.source.isUsb) {
+            discoverySettingsStore.recordDiscoveredUrl(server.url)
+        }
         _status.value = DiscoveryStatus.Found(server)
         return Result.success(server)
     }

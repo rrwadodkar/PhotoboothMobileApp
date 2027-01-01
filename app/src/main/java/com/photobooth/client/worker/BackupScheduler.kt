@@ -27,11 +27,14 @@ class BackupScheduler @Inject constructor(
 
     val activeBackupWork: Flow<WorkInfo?> = combine(
         workManager.getWorkInfosForUniqueWorkFlow(UNIQUE_ONESHOT_WORK),
-        workManager.getWorkInfosForUniqueWorkFlow(UNIQUE_PERIODIC_WORK)
-    ) { oneShot, periodic ->
+        workManager.getWorkInfosForUniqueWorkFlow(UNIQUE_PERIODIC_WORK),
+        workManager.getWorkInfosForUniqueWorkFlow(UNIQUE_USB_CHARGING_WORK)
+    ) { oneShot, periodic, usbPeriodic ->
         oneShot.firstOrNull { !it.state.isFinished }
+            ?: usbPeriodic.firstOrNull { it.state == WorkInfo.State.RUNNING }
             ?: periodic.firstOrNull { it.state == WorkInfo.State.RUNNING }
             ?: oneShot.firstOrNull()
+            ?: usbPeriodic.firstOrNull()
             ?: periodic.firstOrNull()
     }
 
@@ -46,7 +49,36 @@ class BackupScheduler @Inject constructor(
     }
 
     fun syncSchedule(settings: BackupSettings) {
-        if (!settings.autoBackupEnabled || settings.syncPaused) {
+        if (settings.syncPaused) {
+            workManager.cancelUniqueWork(UNIQUE_PERIODIC_WORK)
+            workManager.cancelUniqueWork(UNIQUE_METADATA_PERIODIC_WORK)
+            workManager.cancelUniqueWork(UNIQUE_USB_CHARGING_WORK)
+            return
+        }
+
+        if (settings.usbTransferEnabled) {
+            val usbRequest = PeriodicWorkRequestBuilder<PhotoBackupWorker>(15, TimeUnit.MINUTES)
+                .addTag(TAG_PERIODIC)
+                .setConstraints(
+                    Constraints.Builder()
+                        .setRequiresCharging(true)
+                        .setRequiredNetworkType(NetworkType.NOT_REQUIRED)
+                        .build()
+                )
+                .setInputData(workDataOf(PhotoBackupWorker.KEY_USB_TRIGGER to true))
+                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.MINUTES)
+                .build()
+
+            workManager.enqueueUniquePeriodicWork(
+                UNIQUE_USB_CHARGING_WORK,
+                ExistingPeriodicWorkPolicy.UPDATE,
+                usbRequest
+            )
+        } else {
+            workManager.cancelUniqueWork(UNIQUE_USB_CHARGING_WORK)
+        }
+
+        if (!settings.autoBackupEnabled) {
             workManager.cancelUniqueWork(UNIQUE_PERIODIC_WORK)
             workManager.cancelUniqueWork(UNIQUE_METADATA_PERIODIC_WORK)
             return
@@ -100,6 +132,30 @@ class BackupScheduler @Inject constructor(
         workManager.enqueueUniqueWork(
             UNIQUE_ONESHOT_WORK,
             ExistingWorkPolicy.REPLACE,
+            request
+        )
+    }
+
+    /**
+     * Triggers a USB-initiated sync immediately when USB is connected. Uses
+     * [NetworkType.NOT_REQUIRED] so ADB reverse (`127.0.0.1`) works even when Wi-Fi and
+     * cellular data are disabled; [PhotoBackupWorker] verifies USB/Wi-Fi safety at runtime.
+     */
+    fun triggerUsbBackup(settings: BackupSettings, replaceExisting: Boolean = false) {
+        if (settings.syncPaused || !settings.usbTransferEnabled) return
+        val constraints = Constraints.Builder()
+            .setRequiredNetworkType(NetworkType.NOT_REQUIRED)
+            .build()
+
+        val request = OneTimeWorkRequestBuilder<PhotoBackupWorker>()
+            .setConstraints(constraints)
+            .setInputData(workDataOf(PhotoBackupWorker.KEY_USB_TRIGGER to true))
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
+            .build()
+
+        workManager.enqueueUniqueWork(
+            UNIQUE_ONESHOT_WORK,
+            if (replaceExisting) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP,
             request
         )
     }
@@ -167,6 +223,7 @@ class BackupScheduler @Inject constructor(
     fun cancelAll() {
         workManager.cancelUniqueWork(UNIQUE_ONESHOT_WORK)
         workManager.cancelUniqueWork(UNIQUE_PERIODIC_WORK)
+        workManager.cancelUniqueWork(UNIQUE_USB_CHARGING_WORK)
         workManager.cancelUniqueWork(UNIQUE_METADATA_ONESHOT_WORK)
         workManager.cancelUniqueWork(UNIQUE_METADATA_PERIODIC_WORK)
     }
@@ -182,6 +239,7 @@ class BackupScheduler @Inject constructor(
     companion object {
         const val TAG_PERIODIC = "photobooth_periodic_work"
         const val UNIQUE_PERIODIC_WORK = "photobooth_periodic_backup"
+        const val UNIQUE_USB_CHARGING_WORK = "photobooth_usb_charging_backup"
         const val UNIQUE_ONESHOT_WORK = "photobooth_oneshot_backup"
         const val UNIQUE_METADATA_PERIODIC_WORK = "photobooth_periodic_metadata_sync"
         const val UNIQUE_METADATA_ONESHOT_WORK = "photobooth_oneshot_metadata_sync"

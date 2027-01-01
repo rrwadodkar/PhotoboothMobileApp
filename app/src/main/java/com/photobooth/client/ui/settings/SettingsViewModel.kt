@@ -22,6 +22,8 @@ import com.photobooth.client.worker.MediaStoreScanner
 import com.photobooth.client.worker.MetadataSyncWorker
 import com.photobooth.client.worker.PhotoBackupWorker
 import com.photobooth.client.worker.ResumableUploadManager
+import com.photobooth.client.worker.UsbConnectionMonitor
+import com.photobooth.client.worker.UsbConnectionState
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
@@ -53,6 +55,7 @@ data class SettingsUiState(
     val lastTailscaleUrl: String? = null,
     val discoveryStatusText: String? = null,
     val backupSettings: BackupSettings = BackupSettings(),
+    val usbState: UsbConnectionState = UsbConnectionState(),
     val backupStats: BackupStats = BackupStats(),
     val backupProgress: BackupProgressUi = BackupProgressUi(),
     val metadataSyncProgress: BackupProgressUi = BackupProgressUi(),
@@ -82,6 +85,7 @@ class SettingsViewModel @Inject constructor(
     private val backedUpMediaDao: BackedUpMediaDao,
     private val mediaStoreScanner: MediaStoreScanner,
     private val backupScheduler: BackupScheduler,
+    private val usbConnectionMonitor: UsbConnectionMonitor,
     private val resumableUploadManager: ResumableUploadManager,
     private val cleanupManager: LocalPhotoCleanupManager,
     private val albumRepository: AlbumRepository,
@@ -161,6 +165,11 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch {
             backupSettingsStore.settingsFlow.collect { settings ->
                 _uiState.update { it.copy(backupSettings = settings) }
+            }
+        }
+        viewModelScope.launch {
+            usbConnectionMonitor.state.collect { usb ->
+                _uiState.update { it.copy(usbState = usb) }
             }
         }
         viewModelScope.launch {
@@ -362,6 +371,34 @@ class SettingsViewModel @Inject constructor(
                 backupScheduler.triggerImmediateMetadataSync(updated)
             }
         }
+    }
+
+    fun setUsbTransferEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            backupSettingsStore.setUsbTransferEnabled(enabled)
+            val updated = backupSettingsStore.getSnapshot()
+            backupScheduler.syncSchedule(updated)
+            if (enabled) {
+                usbConnectionMonitor.refreshAndTriggerIfConnected(forceTrigger = false)
+            }
+        }
+    }
+
+    fun triggerUsbTransferNow() {
+        viewModelScope.launch {
+            backupSettingsStore.setSyncPaused(false)
+            val updated = backupSettingsStore.getSnapshot()
+            backupScheduler.syncSchedule(updated)
+            usbConnectionMonitor.refreshAndTriggerIfConnected(forceTrigger = true)
+            if (updated.usbTransferEnabled) {
+                backupScheduler.triggerUsbBackup(updated, replaceExisting = true)
+                _uiState.update { it.copy(snackbarMessage = "Checking USB connection & starting transfer") }
+            }
+        }
+    }
+
+    fun notifyMessage(message: String) {
+        _uiState.update { it.copy(snackbarMessage = message) }
     }
 
     fun pauseSync() {

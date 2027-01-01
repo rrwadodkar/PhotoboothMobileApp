@@ -2,6 +2,8 @@ package com.photobooth.client.ui.settings
 
 import android.Manifest
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -36,6 +38,7 @@ fun SettingsScreen(
     onOpenDuplicates: () -> Unit = {},
     onOpenOrganize: () -> Unit = {},
     onOpenTrips: () -> Unit = {},
+    onOpenUsbTransfer: () -> Unit = {},
     onSignedOut: () -> Unit
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -432,6 +435,73 @@ fun SettingsScreen(
                         Switch(
                             checked = state.backupSettings.requiresCharging,
                             onCheckedChange = viewModel::setRequiresCharging
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("USB Transfer on USB connect")
+                            Text(
+                                text = state.usbState.statusLabel,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (state.usbState.activeUsbServerUrl != null) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                            )
+                        }
+                        Switch(
+                            checked = state.backupSettings.usbTransferEnabled,
+                            onCheckedChange = { enabled ->
+                                if (enabled) {
+                                    viewModel.setUsbTransferEnabled(true)
+                                } else {
+                                    viewModel.setUsbTransferEnabled(false)
+                                }
+                            }
+                        )
+                    }
+
+                    if (state.backupSettings.usbTransferEnabled) {
+                        val port = state.serverPortInput.toIntOrNull() ?: 3000
+                        val adbCmd = "adb reverse tcp:$port tcp:$port"
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Button(
+                                onClick = onOpenUsbTransfer,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Filled.Usb, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("USB Transfer")
+                            }
+                            OutlinedButton(
+                                onClick = viewModel::triggerUsbTransferNow,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Sync via USB")
+                            }
+                            IconButton(
+                                onClick = {
+                                    val cm = context.getSystemService(ClipboardManager::class.java)
+                                    cm?.setPrimaryClip(ClipData.newPlainText("adb reverse", adbCmd))
+                                    viewModel.notifyMessage("Copied: $adbCmd")
+                                }
+                            ) {
+                                Icon(Icons.Filled.ContentCopy, contentDescription = "Copy ADB command")
+                            }
+                        }
+                        Text(
+                            text = "Over USB cable: enable USB Tethering or run '$adbCmd' on your PC (works even with Wi-Fi off).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
 

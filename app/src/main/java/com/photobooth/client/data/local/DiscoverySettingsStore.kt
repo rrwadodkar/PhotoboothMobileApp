@@ -68,7 +68,7 @@ class DiscoverySettingsStore @Inject constructor(
         when (TailscaleUtils.classifyEndpoint(normalized)) {
             EndpointType.LAN -> prefs.edit { putString(KEY_LAST_LAN_URL, normalized) }
             EndpointType.TAILSCALE -> prefs.edit { putString(KEY_LAST_TAILSCALE_URL, normalized) }
-            EndpointType.EMULATOR, EndpointType.OTHER -> return
+            EndpointType.USB, EndpointType.EMULATOR, EndpointType.OTHER -> return
         }
         _settingsFlow.value = loadSettings()
     }

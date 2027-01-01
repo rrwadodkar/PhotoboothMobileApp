@@ -9,6 +9,7 @@ import java.net.Inet6Address
 import java.net.InetAddress
 
 enum class EndpointType {
+    USB,
     LAN,
     TAILSCALE,
     EMULATOR,
@@ -67,9 +68,35 @@ object TailscaleUtils {
             (a == 192 && b == 168)
     }
 
+    fun isUsbLoopbackHost(host: String): Boolean {
+        val clean = host.trim().lowercase()
+        return clean == "127.0.0.1" || clean == "localhost"
+    }
+
+    fun isUsbTetherInterfaceName(name: String?): Boolean {
+        val clean = name?.trim()?.lowercase().orEmpty()
+        return clean.startsWith("rndis") ||
+            clean.startsWith("usb") ||
+            clean.startsWith("ncm") ||
+            clean.startsWith("ecm")
+    }
+
+    fun extractUsbGatewayUrls(gateways: Iterable<InetAddress>, port: Int): List<String> {
+        val ports = linkedSetOf(port, 3000, 8080)
+        return gateways
+            .filterIsInstance<Inet4Address>()
+            .filter { !it.isLoopbackAddress && !it.isAnyLocalAddress }
+            .flatMap { addr ->
+                val host = addr.hostAddress ?: return@flatMap emptyList()
+                ports.mapNotNull { p -> buildServerUrl(host, p) }
+            }
+            .distinct()
+    }
+
     fun classifyEndpoint(url: String): EndpointType {
         val host = url.toHttpUrlOrNull()?.host?.lowercase() ?: return EndpointType.OTHER
         return when {
+            isUsbLoopbackHost(host) -> EndpointType.USB
             host == EMULATOR_HOST -> EndpointType.EMULATOR
             isTailscaleIpv4Literal(host) || host.endsWith(".ts.net") -> EndpointType.TAILSCALE
             isPrivateLanHost(host) -> EndpointType.LAN

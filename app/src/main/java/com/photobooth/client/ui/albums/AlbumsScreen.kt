@@ -43,6 +43,7 @@ fun AlbumsScreen(
     onOpenTrips: () -> Unit = {},
     onOpenDuplicates: () -> Unit = {},
     onOpenOrganize: () -> Unit = {},
+    onOpenUsbTransfer: () -> Unit = {},
     onAlbumClick: (String) -> Unit
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -156,6 +157,17 @@ fun AlbumsScreen(
                     leadingIcon = {
                         Icon(
                             Icons.Filled.ContentCopy,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                )
+                AssistChip(
+                    onClick = onOpenUsbTransfer,
+                    label = { Text("USB Transfer") },
+                    leadingIcon = {
+                        Icon(
+                            Icons.Filled.Usb,
                             contentDescription = null,
                             modifier = Modifier.size(18.dp)
                         )

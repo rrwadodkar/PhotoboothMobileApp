@@ -24,6 +24,7 @@ data class BackedUpMediaEntity(
     val status: BackupStatus,
     val metadataSynced: Boolean = false,
     val activeUploadId: String? = null,
+    val sha256: String? = null,
     val errorMessage: String? = null,
     val updatedAtEpochMs: Long = System.currentTimeMillis()
 )

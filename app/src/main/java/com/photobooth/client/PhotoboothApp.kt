@@ -6,6 +6,7 @@ import androidx.work.Configuration
 import coil.ImageLoader
 import coil.ImageLoaderFactory
 import com.photobooth.client.data.discovery.ServerDiscoveryManager
+import com.photobooth.client.worker.UsbConnectionMonitor
 import dagger.hilt.android.HiltAndroidApp
 import javax.inject.Inject
 
@@ -21,9 +22,13 @@ class PhotoboothApp : Application(), Configuration.Provider, ImageLoaderFactory 
     @Inject
     lateinit var serverDiscoveryManager: ServerDiscoveryManager
 
+    @Inject
+    lateinit var usbConnectionMonitor: UsbConnectionMonitor
+
     override fun onCreate() {
         super.onCreate()
         serverDiscoveryManager.startNetworkMonitoring()
+        usbConnectionMonitor.startMonitoring()
     }
 
     override val workManagerConfiguration: Configuration
