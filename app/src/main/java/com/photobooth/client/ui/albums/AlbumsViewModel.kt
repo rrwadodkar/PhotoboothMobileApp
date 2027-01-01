@@ -16,11 +16,16 @@ import com.photobooth.client.worker.AlbumDownloadWorker
 import com.photobooth.client.worker.BackupScheduler
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import javax.inject.Inject
 
 data class AlbumDownloadStatusUi(
@@ -58,17 +63,23 @@ class AlbumsViewModel @Inject constructor(
     val uiState: StateFlow<AlbumsUiState> = _uiState.asStateFlow()
 
     private var downloadObserverJob: Job? = null
-
-    init {
-        loadAlbums()
-    }
+    private var albumPreviewsJob: Job? = null
+    private var albumDetailJob: Job? = null
 
     fun loadAlbums() {
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, errorMessage = null) }
             albumRepository.getAlbums()
                 .onSuccess { albums ->
-                    _uiState.update { it.copy(albums = albums, isLoading = false) }
+                    val validIds = albums.mapTo(HashSet()) { it.id }
+                    _uiState.update { state ->
+                        state.copy(
+                            albums = albums,
+                            albumCovers = state.albumCovers.filterKeys { it in validIds },
+                            albumCounts = state.albumCounts.filterKeys { it in validIds },
+                            isLoading = false
+                        )
+                    }
                     loadAlbumPreviews(albums)
                 }
                 .onFailure { err ->
@@ -80,42 +91,80 @@ class AlbumsViewModel @Inject constructor(
     }
 
     private fun loadAlbumPreviews(albums: List<AlbumDto>) {
-        viewModelScope.launch {
-            val covers = mutableMapOf<String, String>()
-            val counts = mutableMapOf<String, Int>()
-            for (album in albums) {
-                photoRepository.listAlbumPhotos(album.id).onSuccess { photos ->
-                    counts[album.id] = photos.size
-                    photos.firstOrNull()?.let { covers[album.id] = it.id }
-                }
+        albumPreviewsJob?.cancel()
+        if (albums.isEmpty()) return
+        albumPreviewsJob = viewModelScope.launch {
+            val semaphore = Semaphore(4)
+            coroutineScope {
+                albums.map { album ->
+                    async {
+                        semaphore.withPermit {
+                            photoRepository.listAlbumPhotos(album.id).onSuccess { photos ->
+                                _uiState.update { state ->
+                                    val updatedCounts = state.albumCounts + (album.id to photos.size)
+                                    val updatedCovers = photos.firstOrNull()?.let { first ->
+                                        state.albumCovers + (album.id to first.id)
+                                    } ?: (state.albumCovers - album.id)
+                                    state.copy(
+                                        albumCovers = updatedCovers,
+                                        albumCounts = updatedCounts
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }.awaitAll()
             }
-            _uiState.update { it.copy(albumCovers = covers, albumCounts = counts) }
         }
     }
 
     fun loadAlbumDetail(albumId: String) {
+        if (albumId.isBlank()) {
+            _uiState.update { it.copy(isLoading = false, errorMessage = "Invalid album ID") }
+            return
+        }
         observeAlbumDownload(albumId)
-        viewModelScope.launch {
+        albumDetailJob?.cancel()
+        albumDetailJob = viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, errorMessage = null) }
-            val album = _uiState.value.albums.firstOrNull { it.id == albumId }
-                ?: albumRepository.getAlbums().getOrNull()?.firstOrNull { it.id == albumId }
+            coroutineScope {
+                val albumDeferred = async {
+                    _uiState.value.albums.firstOrNull { it.id == albumId }
+                        ?: _uiState.value.selectedAlbum?.takeIf { it.id == albumId }
+                        ?: albumRepository.getAlbums().getOrNull()?.firstOrNull { it.id == albumId }
+                }
+                val photosDeferred = async { photoRepository.listAlbumPhotos(albumId) }
 
-            photoRepository.listAlbumPhotos(albumId)
-                .onSuccess { photos ->
-                    photoSessionHolder.setPhotos(photos)
-                    _uiState.update {
-                        it.copy(
-                            selectedAlbum = album,
-                            albumPhotos = photos,
-                            isLoading = false
-                        )
+                val photosResult = photosDeferred.await()
+                val album = albumDeferred.await()
+
+                photosResult
+                    .onSuccess { photos ->
+                        photoSessionHolder.setPhotos(photos)
+                        _uiState.update { state ->
+                            val updatedCovers = photos.firstOrNull()?.let { first ->
+                                state.albumCovers + (albumId to first.id)
+                            } ?: (state.albumCovers - albumId)
+                            state.copy(
+                                selectedAlbum = album ?: state.selectedAlbum,
+                                albumPhotos = photos,
+                                albumCounts = state.albumCounts + (albumId to photos.size),
+                                albumCovers = updatedCovers,
+                                isLoading = false,
+                                errorMessage = null
+                            )
+                        }
                     }
-                }
-                .onFailure { err ->
-                    _uiState.update {
-                        it.copy(isLoading = false, errorMessage = errorParser.messageFrom(err))
+                    .onFailure { err ->
+                        _uiState.update { state ->
+                            state.copy(
+                                selectedAlbum = album ?: state.selectedAlbum,
+                                isLoading = false,
+                                errorMessage = errorParser.messageFrom(err)
+                            )
+                        }
                     }
-                }
+            }
         }
     }
 

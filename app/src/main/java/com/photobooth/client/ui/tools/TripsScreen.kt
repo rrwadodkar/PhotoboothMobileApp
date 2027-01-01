@@ -11,6 +11,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Luggage
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -25,6 +26,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.photobooth.client.data.api.dto.TripDto
 import com.photobooth.client.ui.common.EmptyStateView
+import com.photobooth.client.ui.common.OnResumeEffect
 import java.time.LocalDate
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -39,7 +41,7 @@ fun TripsScreen(
     var showCreateDialog by remember { mutableStateOf(false) }
     var deleteTarget by remember { mutableStateOf<TripDto?>(null) }
 
-    LaunchedEffect(Unit) {
+    OnResumeEffect {
         viewModel.loadTrips()
     }
 
@@ -57,6 +59,11 @@ fun TripsScreen(
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    }
+                },
+                actions = {
+                    IconButton(onClick = viewModel::loadTrips) {
+                        Icon(Icons.Filled.Refresh, contentDescription = "Refresh trips")
                     }
                 }
             )
@@ -107,6 +114,8 @@ fun TripsScreen(
                                     .clickable {
                                         if (trip.albumId.isNotBlank()) {
                                             onOpenAlbum(trip.albumId)
+                                        } else {
+                                            viewModel.syncTrip(trip.id)
                                         }
                                     }
                             ) {

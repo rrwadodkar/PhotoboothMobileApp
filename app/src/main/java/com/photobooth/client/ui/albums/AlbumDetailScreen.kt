@@ -14,6 +14,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AddAPhoto
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -26,6 +27,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.photobooth.client.ui.common.EmptyStateView
+import com.photobooth.client.ui.common.OnResumeEffect
 import com.photobooth.client.ui.common.StaggeredPhotoTile
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -58,7 +60,7 @@ fun AlbumDetailScreen(
         }
     }
 
-    LaunchedEffect(albumId) {
+    OnResumeEffect(key = albumId) {
         viewModel.loadAlbumDetail(albumId)
     }
 
@@ -86,6 +88,9 @@ fun AlbumDetailScreen(
                     }
                 },
                 actions = {
+                    IconButton(onClick = { viewModel.loadAlbumDetail(albumId) }) {
+                        Icon(Icons.Filled.Refresh, contentDescription = "Refresh album")
+                    }
                     IconButton(
                         onClick = {
                             val title = state.selectedAlbum?.title ?: "Album"
@@ -160,6 +165,15 @@ fun AlbumDetailScreen(
                 when {
                     state.isLoading && state.albumPhotos.isEmpty() -> {
                         CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+                    }
+
+                    state.errorMessage != null && state.albumPhotos.isEmpty() -> {
+                        EmptyStateView(
+                            title = "Could not load album",
+                            subtitle = state.errorMessage.orEmpty(),
+                            actionLabel = "Retry",
+                            onAction = { viewModel.loadAlbumDetail(albumId) }
+                        )
                     }
 
                     state.albumPhotos.isEmpty() -> {

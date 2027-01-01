@@ -253,8 +253,9 @@ class LibraryToolsViewModel @Inject constructor(
             _uiState.update { it.copy(syncingTripId = tripId) }
             albumRepository.syncTrip(tripId)
                 .onSuccess { res ->
-                    _uiState.update {
-                        it.copy(
+                    _uiState.update { state ->
+                        state.copy(
+                            trips = mergeSyncedTrip(state.trips, res.trip),
                             syncingTripId = null,
                             snackbarMessage = "Synced ${res.photosMigrated} new photo(s) into trip album"
                         )
@@ -266,6 +267,17 @@ class LibraryToolsViewModel @Inject constructor(
                         it.copy(syncingTripId = null, snackbarMessage = errorParser.messageFrom(err))
                     }
                 }
+        }
+    }
+
+    companion object {
+        internal fun mergeSyncedTrip(current: List<TripDto>, synced: TripDto?): List<TripDto> {
+            if (synced == null) return current
+            return if (current.any { it.id == synced.id }) {
+                current.map { if (it.id == synced.id) synced else it }
+            } else {
+                listOf(synced) + current
+            }
         }
     }
 

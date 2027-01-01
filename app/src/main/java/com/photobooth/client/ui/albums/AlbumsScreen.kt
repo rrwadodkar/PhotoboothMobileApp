@@ -33,6 +33,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.photobooth.client.data.api.dto.AlbumDto
 import com.photobooth.client.ui.common.EmptyStateView
+import com.photobooth.client.ui.common.OnResumeEffect
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -55,6 +56,10 @@ fun AlbumsScreen(
     var renameTarget by remember { mutableStateOf<AlbumDto?>(null) }
     var deleteTarget by remember { mutableStateOf<AlbumDto?>(null) }
     var pendingDownloadAlbum by remember { mutableStateOf<AlbumDto?>(null) }
+
+    OnResumeEffect {
+        viewModel.loadAlbums()
+    }
 
     val legacyWritePermLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
